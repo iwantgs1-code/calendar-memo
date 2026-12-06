@@ -91,7 +91,20 @@
   }
   .day .dot { width: 7px; height: 7px; border-radius: 4px; background: var(--accent); margin-top: 4px; }
 
-  .hint { text-align: center; color: var(--sub); font-size: 14px; padding: 14px 16px 0; }
+  .hint { text-align: center; color: var(--sub); font-size: 13px; padding: 10px 16px 0; }
+
+  /* 이달의 주요 일정 */
+  .memo { margin: 14px 14px 0; }
+  .memo-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px 6px; }
+  .memo-head b { font-size: 16px; }
+  .memo-status { font-size: 13px; color: var(--sub); }
+  .memo textarea {
+    display: block; width: 100%; min-height: 104px; resize: none; overflow: hidden;
+    font: inherit; font-size: 16px; line-height: 1.6; color: inherit;
+    background: var(--card); border: 0; border-radius: 14px; padding: 10px 14px; outline: none;
+    -webkit-user-select: text; user-select: text;
+  }
+  .memo textarea::placeholder { color: #b0b0b5; }
 
   /* 아래쪽 백업 */
   footer.backup {
@@ -177,7 +190,12 @@
 
   <div class="weekdays"><div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div></div>
   <div class="grid" id="grid"></div>
-  <div class="hint">날짜를 누르면 기록할 수 있어요</div>
+  <div class="hint">날짜를 누르면 그날의 기록을 적을 수 있어요</div>
+
+  <section class="memo">
+    <div class="memo-head"><b id="memoTitle">이달의 주요 일정</b><span class="memo-status" id="memoStatus"></span></div>
+    <textarea id="memoInput" rows="3" placeholder="예)&#10;3일_아빠 생일&#10;매주 월_주간 업무보고"></textarea>
+  </section>
 
   <footer class="backup">
     <div class="row">
@@ -234,6 +252,7 @@
     return { entries: {}, lastBackup: null, firstEntryAt: null, snoozeUntil: null };
   }
   let db = load();
+  if (!db.months || typeof db.months !== 'object') db.months = {};  // 달마다 주요 일정 메모
 
   function persist() {
     try {
@@ -295,7 +314,52 @@
       frag.appendChild(cell);
     }
     grid.replaceChildren(frag);
+    loadMemo();
   }
+
+  // ---------- 이달의 주요 일정 ----------
+  const memoInput = document.getElementById('memoInput');
+  const memoStatus = document.getElementById('memoStatus');
+  let memoKey = null, memoTimer = null, memoDirty = false;
+
+  function growMemo() {
+    memoInput.style.height = 'auto';
+    memoInput.style.height = `${memoInput.scrollHeight}px`;
+  }
+
+  // 보고 있는 달이 바뀌었을 때만 메모를 새로 불러옴 (적는 중에는 건드리지 않음)
+  function loadMemo() {
+    const k = `${viewY}-${pad(viewM + 1)}`;
+    if (k === memoKey) return;
+    saveMemo();
+    memoKey = k;
+    const m = db.months[k];
+    memoInput.value = m ? m.text : '';
+    document.getElementById('memoTitle').textContent = `${viewM + 1}월 주요 일정`;
+    memoStatus.textContent = '';
+    growMemo();
+  }
+
+  function saveMemo() {
+    clearTimeout(memoTimer);
+    if (!memoKey || !memoDirty) return;
+    const text = memoInput.value.replace(/\s+$/, '');
+    if (!text.trim()) delete db.months[memoKey];
+    else {
+      db.months[memoKey] = { text, updated: Date.now() };
+      if (!db.firstEntryAt) db.firstEntryAt = Date.now();
+    }
+    if (persist()) { memoDirty = false; memoStatus.textContent = '저장됨 ✓'; }
+  }
+
+  memoInput.addEventListener('input', () => {
+    memoDirty = true;
+    memoStatus.textContent = '저장 중…';
+    growMemo();
+    clearTimeout(memoTimer);
+    memoTimer = setTimeout(saveMemo, 700);
+  });
+  memoInput.addEventListener('blur', saveMemo);
 
   function shiftMonth(n) {
     const t = new Date(viewY, viewM + n, 1);
@@ -420,15 +484,16 @@
   };
 
   // 앱을 닫거나 다른 앱으로 넘어갈 때도 저장
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
-  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { saveNow(); saveMemo(); } });
+  window.addEventListener('pagehide', () => { saveNow(); saveMemo(); });
 
   // ---------- 백업 ----------
   const fileInput = document.getElementById('fileInput');
 
   function exportBackup() {
     saveNow();
-    const count = Object.keys(db.entries).length;
+    saveMemo();
+    const count = Object.keys(db.entries).length + Object.keys(db.months).length;
     if (!count) { toast('아직 저장된 기록이 없어요'); return; }
     // 공유 창을 열기 전에 저장 위치 안내. 공유 창은 [백업 시작]을 누른 순간에 열어야 함
     ask('공유 창이 뜨면\n"파일에 저장" → "iCloud Drive"를 골라 주세요.\n\n"나의 iPhone"에 저장하면\n폰을 바꿀 때 옮길 수 없어요.',
@@ -436,7 +501,7 @@
   }
 
   async function shareBackup(count) {
-    const data = { app: 'calmemo', version: 1, exportedAt: new Date().toISOString(), entries: db.entries };
+    const data = { app: 'calmemo', version: 2, exportedAt: new Date().toISOString(), entries: db.entries, months: db.months };
     const name = `달력메모_백업_${todayKey()}.json`;
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
     const file = new File([blob], name, { type: 'application/json' });
@@ -489,8 +554,21 @@
         if (!cur) { db.entries[k] = inc; added++; }
         else if (inc.updated > cur.updated) { db.entries[k] = inc; updated++; }
       }
+      // 주요 일정 메모 (예전 백업 파일에는 없을 수 있음)
+      if (data.months && typeof data.months === 'object') {
+        saveMemo();
+        for (const [k, m] of Object.entries(data.months)) {
+          if (!/^\d{4}-\d{2}$/.test(k) || !m || typeof m !== 'object') continue;
+          const inc = { text: String(m.text || ''), updated: Number(m.updated) || 0 };
+          if (!inc.text.trim()) continue;
+          const cur = db.months[k];
+          if (!cur) { db.months[k] = inc; added++; }
+          else if (inc.updated > cur.updated) { db.months[k] = inc; updated++; }
+        }
+      }
       if (added && !db.firstEntryAt) db.firstEntryAt = Date.now();
       persist();
+      memoKey = null;  // 불러온 메모를 화면에 다시 표시
       render();
       updateBackupInfo();
       tell(added || updated
@@ -517,7 +595,7 @@
     last.textContent = db.lastBackup ? `마지막 백업: ${fmtDate(db.lastBackup)}` : '아직 백업한 적이 없어요';
 
     const banner = document.getElementById('banner');
-    const hasEntries = Object.keys(db.entries).length > 0;
+    const hasEntries = Object.keys(db.entries).length + Object.keys(db.months).length > 0;
     const since = db.lastBackup || db.firstEntryAt;
     const days = since ? Math.floor((Date.now() - since) / DAY) : 0;
     const snoozed = db.snoozeUntil && Date.now() < db.snoozeUntil;
